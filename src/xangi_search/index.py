@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .html_text import extract_html_text
 from .settings import (
     SettingsStore,
     default_settings_path,
@@ -115,6 +116,11 @@ DEFAULT_EXCLUDE_NAMES = {
     "thumbs.db",
     "yarn.lock",
 }
+SOURCE_MAX_BYTES = 100 * 1024
+HTML_BODY_MAX_BYTES = 2 * 1024 * 1024
+# Keep body digests distinct from legacy and current source digests. Bump this
+# prefix if extraction changes and existing HTML needs to be indexed again.
+HTML_BODY_DIGEST_PREFIX = b"\xffhtml-body-v1\0"
 FRESHNESS_DECAY_DAYS = 30
 FRESHNESS_FLOOR = 0.5
 QUERY_EMBEDDING_CACHE_SIZE = 128
@@ -238,7 +244,9 @@ class SearchIndex:
             raise ValueError("query_encode_wait_seconds must not be negative")
         self.workspace = workspace.resolve()
         settings = SettingsStore(default_settings_path(self.workspace))
-        self.exclude_paths = tuple(settings.get().exclude_paths)
+        initial_settings = settings.get()
+        self.exclude_paths = tuple(initial_settings.exclude_paths)
+        self.html_index_mode = initial_settings.html_index_mode
         self.db_path = db_path or default_db_path(self.workspace)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.embedder = embedder
@@ -256,7 +264,7 @@ class SearchIndex:
         self._embedding_matrix = np.empty((0, 0), dtype=np.float32)
         self._fact_ids: tuple[int, ...] = ()
         self._fact_matrix = np.empty((0, 0), dtype=np.float32)
-        self._facts_snapshot_path = settings.get().facts_snapshot_path
+        self._facts_snapshot_path = initial_settings.facts_snapshot_path
         self._init_db()
         self.configure_exclude_paths(list(self.exclude_paths))
         try:
@@ -451,6 +459,9 @@ class SearchIndex:
                 (signature,),
             )
 
+    def _uses_html_body(self, path: Path) -> bool:
+        return self.html_index_mode == "body" and path.suffix.lower() == ".html"
+
     def _iter_files(self) -> Iterable[Path]:
         excluded = self.exclude_paths
         for root, directories, files in os.walk(self.workspace, followlinks=False):
@@ -496,7 +507,12 @@ class SearchIndex:
                     and lower_name not in DEFAULT_INCLUDE_NAMES
                 ):
                     continue
-                if path.stat().st_size > 100 * 1024:
+                max_bytes = (
+                    HTML_BODY_MAX_BYTES
+                    if self._uses_html_body(path)
+                    else SOURCE_MAX_BYTES
+                )
+                if path.stat().st_size > max_bytes:
                     continue
                 yield path
 
@@ -514,16 +530,39 @@ class SearchIndex:
         for path in self._iter_files():
             relative = path.relative_to(self.workspace).as_posix()
             current_paths.add(relative)
+            html_body = self._uses_html_body(path)
             try:
-                content = path.read_text(encoding="utf-8")
+                if html_body:
+                    with path.open("rb") as stream:
+                        raw = stream.read(HTML_BODY_MAX_BYTES + 1)
+                    # The file may have grown since the size check in _iter_files.
+                    if len(raw) > HTML_BODY_MAX_BYTES:
+                        current_paths.discard(relative)
+                        continue
+                    content = (
+                        raw.decode("utf-8-sig")
+                        .replace("\r\n", "\n")
+                        .replace("\r", "\n")
+                    )
+                    digest = hashlib.sha256(HTML_BODY_DIGEST_PREFIX + raw).hexdigest()
+                else:
+                    content = path.read_text(encoding="utf-8")
+                    digest = hashlib.sha256(content.encode()).hexdigest()
             except (OSError, UnicodeDecodeError):
                 continue
-            digest = hashlib.sha256(content.encode()).hexdigest()
             row = self.connection.execute(
                 "SELECT sha256 FROM files WHERE path = ?", (relative,)
             ).fetchone()
             if row and row["sha256"] == digest:
                 continue
+            if html_body:
+                try:
+                    content = extract_html_text(content)
+                except (AssertionError, ValueError):
+                    # HTMLParser can reject malformed declarations or entities.
+                    # Drop any stale chunks and continue indexing other files.
+                    current_paths.discard(relative)
+                    continue
             changed.append((relative, digest, chunk_text(content)))
 
         existing = {row[0] for row in self.connection.execute("SELECT path FROM files")}

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from xangi_search.index import SearchIndex
-from xangi_search.server import SearchServer, grep_search
+from xangi_search.server import SearchServer, grep_search, python_grep_search
 
 
 class FakeEmbedder:
@@ -70,6 +70,7 @@ def test_http_contract(tmp_path: Path):
         assert "ディレクトリごとの重み" in page
         assert 'id="factsTab"' in page
         assert 'name="facts_snapshot_path"' in page
+        assert 'name="html_index_mode"' in page
         assert "'/facts'" in page
         assert 'id="xangiHomeLink"' in page
         assert "[hidden] { display: none !important; }" in page
@@ -210,6 +211,16 @@ def test_ripgrep_fallback_uses_shared_directory_patterns(tmp_path: Path, monkeyp
     assert "!tmp/**" in commands[0]
 
 
+@pytest.mark.parametrize("fallback", [grep_search, python_grep_search])
+def test_grep_only_reads_html_source_in_source_mode(tmp_path: Path, fallback):
+    (tmp_path / "page.HTML").write_text('<p class="rawhtmlmarker">body</p>')
+    assert not fallback("rawhtmlmarker", tmp_path)
+    assert [
+        result["file_path"]
+        for result in fallback("rawhtmlmarker", tmp_path, include_html_source=True)
+    ] == ["page.HTML"]
+
+
 def test_settings_are_persisted_and_become_search_defaults(tmp_path: Path):
     (tmp_path / "hello.md").write_text("hello settings", encoding="utf-8")
     index = SearchIndex(tmp_path, tmp_path / "index.sqlite3")
@@ -254,6 +265,52 @@ def test_settings_are_persisted_and_become_search_defaults(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+        index.close()
+
+
+def test_html_index_mode_settings_apply_on_manual_reindex(tmp_path: Path):
+    (tmp_path / "report.html").write_text('<p id="rawhtmlmarker">bodymarker</p>')
+    index = SearchIndex(tmp_path)
+    index.reindex()
+    server = SearchServer(("127.0.0.1", 0), index)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        assert request(f"{base}/settings")[1]["html_index_mode"] == "body"
+        for mode in ("source", "body"):
+            status, settings = request(
+                f"{base}/settings", "PUT", {"html_index_mode": mode}
+            )
+            assert status == 200
+            assert settings["html_index_mode"] == mode
+            assert (
+                json.loads(server.settings.path.read_text())["html_index_mode"] == mode
+            )
+
+            assert request(f"{base}/reindex", "POST")[0] == 202
+            server.wait_for_workers()
+            assert server.last_reindex_error is None
+            status, payload = request(f"{base}/search?mode=keyword&q=bodymarker")
+            assert status == 200
+            expected = (
+                '<p id="rawhtmlmarker">bodymarker</p>'
+                if mode == "source"
+                else "bodymarker"
+            )
+            assert payload["results"][0]["content"] == expected
+
+        previously_saved = server.settings.path.read_bytes()
+        status, error = request(
+            f"{base}/settings", "PUT", {"html_index_mode": ["invalid"]}
+        )
+        assert status == 400
+        assert "html_index_mode" in error["error"]
+        assert server.settings.path.read_bytes() == previously_saved
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.wait_for_workers()
         index.close()
 
 

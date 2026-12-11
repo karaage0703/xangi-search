@@ -22,6 +22,7 @@ class SearchSettings:
     forgetting: bool = False
     facts_snapshot_path: str = ".xangi-search/facts.md"
     exclude_paths: list[str] = field(default_factory=list)
+    html_index_mode: str = "body"
 
 
 class SettingsLoadError(ValueError):
@@ -129,11 +130,17 @@ def validate_settings(
         payload.get("default_path_weight", 1.0), "default_path_weight"
     )
     forgetting = payload.get("forgetting", False)
+    html_index_mode = payload.get("html_index_mode", "body")
     facts_snapshot_path = validate_facts_snapshot_path(
         payload.get("facts_snapshot_path", ".xangi-search/facts.md")
     )
     if not isinstance(mode, str) or mode not in {"hybrid", "vector", "keyword"}:
         raise ValueError("mode must be hybrid, vector, or keyword")
+    if not isinstance(html_index_mode, str) or html_index_mode not in {
+        "body",
+        "source",
+    }:
+        raise ValueError("html_index_mode must be body or source")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 30:
         raise ValueError("limit must be an integer between 1 and 30")
     if isinstance(min_score, bool) or not isinstance(min_score, (int, float)):
@@ -161,6 +168,7 @@ def validate_settings(
         forgetting=forgetting,
         facts_snapshot_path=facts_snapshot_path,
         exclude_paths=validate_exclude_paths(payload.get("exclude_paths", [])),
+        html_index_mode=html_index_mode,
     )
 
 

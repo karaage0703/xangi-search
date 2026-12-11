@@ -63,6 +63,7 @@ class SearchServer(ThreadingHTTPServer):
         )
         if index is not None:
             index.configure_exclude_paths(self.settings.get().exclude_paths)
+            index.html_index_mode = self.settings.get().html_index_mode
             index.configure_facts_snapshot(
                 self.settings.get().facts_snapshot_path,
                 import_if_empty=True,
@@ -144,6 +145,7 @@ class SearchServer(ThreadingHTTPServer):
                     return
                 created = factory(self.set_initialization_phase)
                 created.configure_exclude_paths(self.settings.get().exclude_paths)
+                created.html_index_mode = self.settings.get().html_index_mode
                 created.configure_facts_snapshot(
                     self.settings.get().facts_snapshot_path,
                     import_if_empty=True,
@@ -253,6 +255,7 @@ class SearchServer(ThreadingHTTPServer):
                     self.workspace,
                     max_results=5,
                     exclude_paths=defaults.exclude_paths,
+                    include_html_source=defaults.html_index_mode == "source",
                 )
                 if result["file_path"] not in rag_files
             ]
@@ -744,6 +747,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     index._facts_snapshot_path = previous_path
                     raise
                 index.configure_exclude_paths(settings.exclude_paths)
+                index.html_index_mode = settings.html_index_mode
             self.server.refresh_cached_stats()
         except ValueError as error:
             self._json(400, {"error": str(error)})
@@ -990,6 +994,7 @@ def grep_search(
     max_results: int = 10,
     *,
     exclude_paths: list[str] | None = None,
+    include_html_source: bool = False,
 ) -> list[dict[str, str]]:
     if exclude_paths is None:
         exclude_paths = (
@@ -1037,6 +1042,8 @@ def grep_search(
         command.extend(("--glob", f"!**/{pattern}/**"))
     for pattern in DEFAULT_EXCLUDE_ROOT_DIRECTORY_PATTERNS:
         command.extend(("--glob", f"!{pattern}/**"))
+    if not include_html_source:
+        command.extend(("--iglob", "!*.html"))
     command.extend(("--", query, str(workspace)))
     try:
         completed = subprocess.run(
@@ -1044,7 +1051,11 @@ def grep_search(
         )
     except FileNotFoundError:
         return python_grep_search(
-            query, workspace, max_results, exclude_paths=exclude_paths
+            query,
+            workspace,
+            max_results,
+            exclude_paths=exclude_paths,
+            include_html_source=include_html_source,
         )
     except (subprocess.TimeoutExpired, OSError):
         return []
@@ -1098,6 +1109,7 @@ def python_grep_search(
     max_results: int = 10,
     *,
     exclude_paths: list[str] | None = None,
+    include_html_source: bool = False,
 ) -> list[dict[str, str]]:
     if exclude_paths is None:
         exclude_paths = (
@@ -1118,6 +1130,8 @@ def python_grep_search(
         ".pyc",
         ".zip",
     }
+    if not include_html_source:
+        excluded_suffixes.add(".html")
     results: list[dict[str, str]] = []
     for root, directories, filenames in os.walk(workspace, followlinks=False):
         at_workspace_root = Path(root) == workspace

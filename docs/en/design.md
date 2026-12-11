@@ -81,6 +81,11 @@ previous chunk and no redundant chunk is created. Directory exclusions for depen
 artifacts, and runtime state are declared once as glob patterns and shared by incremental indexing
 and grep fallbacks. Root-only patterns remain separate instead of being hard-coded per search path.
 
+HTML body mode extracts text with the standard-library parser before applying the existing
+fixed-width chunker. The body digest includes the extraction version and differs from the source
+digest. The next incremental reindex migrates legacy HTML entries to body mode and rebuilds HTML
+chunks, FTS entries, and vectors when switching back to source mode.
+
 A bounded grep fallback supplements searches with too few results. Directory weights, a minimum
 score, and optional time decay are applied to the final ranking. The embedding matrix is cached in
 memory instead of being read from SQLite for every query.
