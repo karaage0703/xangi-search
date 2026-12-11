@@ -351,6 +351,10 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
           <textarea name="exclude_paths" rows="4" placeholder="logs&#10;output"></textarea>
           <small>相対パスを1行に1件入力します。保存すると既存の検索データからも除外します。解除後は「今すぐ更新」で再登録できます。環境ファイル（.envなど）は常に除外します。</small>
         </label>
+        <label class="field"><span>HTMLの索引対象</span>
+          <select name="html_index_mode"><option value="body">本文</option><option value="source">ソース</option></select>
+          <small>保存した設定は次回の索引更新で反映されます。</small>
+        </label>
         <fieldset class="weight-fieldset">
           <legend>ディレクトリごとの重み</legend>
           <p class="weight-help">ワークスペースからの相対パスと倍率です。長く一致するパスを優先します。</p>
@@ -530,6 +534,7 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
         state.settings = settings; state.readOnly = settings.read_only === true;
         const form = $('settingsForm');
         form.elements.mode.value = settings.mode;
+        form.elements.html_index_mode.value = settings.html_index_mode;
         form.elements.limit.value = settings.limit;
         form.elements.min_score.value = settings.min_score;
         form.elements.auto_reindex.checked = settings.auto_reindex;
@@ -703,6 +708,7 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
             body: JSON.stringify({ mode: form.elements.mode.value, limit: Number(form.elements.limit.value),
               min_score: Number(form.elements.min_score.value), auto_reindex: form.elements.auto_reindex.checked,
               reindex_interval_seconds: Number(form.elements.interval_minutes.value) * 60,
+              html_index_mode: form.elements.html_index_mode.value,
               path_weights: collectPathWeights(),
               exclude_paths: form.elements.exclude_paths.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
               default_path_weight: Number(form.elements.default_path_weight.value),

@@ -1,3 +1,4 @@
+import hashlib
 import threading
 import time
 from pathlib import Path
@@ -5,7 +6,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from xangi_search.index import SearchIndex, chunk_text, is_excluded_directory
+from xangi_search.index import (
+    HTML_BODY_MAX_BYTES,
+    SearchIndex,
+    chunk_text,
+    is_excluded_directory,
+)
+from xangi_search.settings import SettingsStore, default_settings_path
 
 
 class FakeEmbedder:
@@ -63,6 +70,143 @@ def test_reindex_and_hybrid_search(tmp_path: Path):
     (tmp_path / "cats.md").unlink()
     assert index.reindex()["removed_files"] == 1
     index.close()
+
+
+def test_html_body_extracts_text_and_replaces_legacy_source_index(tmp_path: Path):
+    source = """<!doctype html>
+<html><head><title>調査 &amp; Review</title>
+<style>.cssmarker { color: red; }</style>
+<script>const scriptmarker = "<p>fake paragraph</p>";</script></head>
+<body><nav>navmarker</nav><article class="attribute-cat-marker">
+<h1>計測結果</h1><p>本文説明&nbsp;と <strong>補足</strong> &#x2713;</p>
+<p>次の段落<br>改行の後</p>
+<table><tr><th>項目</th><th>値</th></tr><tr><td>測定温度</td><td>25°C</td></tr></table>
+<pre><code>if a &lt; b:
+    print(&quot;コード例&quot;)</code></pre>
+<template><template>templatemarker</template>templateendmarker</template>
+<!-- commentmarker --><p>最後の段落</p></article></body></html>"""
+    expected = (
+        "調査 & Review\n\n計測結果\n\n本文説明 と 補足 ✓\n\n次の段落\n\n改行の後"
+        '\n\n項目 値\n\n測定温度 25°C\n\nif a < b:\n    print("コード例")\n\n最後の段落'
+    )
+    (tmp_path / "report.HTML").write_text(source, encoding="utf-8")
+    (tmp_path / "literal.md").write_text("<p>literal Markdown</p>", encoding="utf-8")
+    settings_path = default_settings_path(tmp_path)
+    SettingsStore(settings_path).update({"html_index_mode": "source"})
+    with_source = SearchIndex(tmp_path, embedder=FakeEmbedder())
+    assert with_source.reindex()["changed_files"] == 2
+    assert (
+        with_source.connection.execute(
+            "SELECT sha256 FROM files WHERE path = 'report.HTML'"
+        ).fetchone()[0]
+        == hashlib.sha256(source.encode()).hexdigest()
+    )
+    assert with_source.search("attribute-cat-marker", mode="keyword")
+    assert with_source.search("cat", mode="vector")[0].vector_score == pytest.approx(1)
+    with_source.close()
+
+    # A settings file written by the previous version has no HTML setting.
+    settings_path.write_text('{"schema_version": 1}', encoding="utf-8")
+    with_body = SearchIndex(tmp_path, embedder=FakeEmbedder())
+    try:
+        assert with_body.reindex()["changed_files"] == 1
+        assert with_body.reindex()["changed_files"] == 0
+        for fragment in (
+            "調査 & Review",
+            "計測結果",
+            "本文説明 と 補足",
+            "測定温度 25°C",
+            "コード例",
+        ):
+            assert with_body.search(fragment, mode="keyword")[0].content == expected
+        for marker in (
+            "attribute-cat-marker",
+            "cssmarker",
+            "scriptmarker",
+            "fake paragraph",
+            "templatemarker",
+            "templateendmarker",
+            "commentmarker",
+            "navmarker",
+        ):
+            assert not with_body.search(marker, mode="keyword")
+        assert all(
+            hit.vector_score == 0 for hit in with_body.search("cat", mode="vector")
+        )
+        assert (
+            with_body.search("literal", mode="keyword")[0].content
+            == "<p>literal Markdown</p>"
+        )
+    finally:
+        with_body.close()
+
+    SettingsStore(settings_path).update({"html_index_mode": "source"})
+    restored = SearchIndex(tmp_path, embedder=FakeEmbedder())
+    try:
+        assert restored.reindex()["changed_files"] == 1
+        assert restored.reindex()["changed_files"] == 0
+        assert (
+            'class="attribute-cat-marker"'
+            in restored.search("attribute-cat-marker", mode="keyword")[0].content
+        )
+        assert restored.search("cat", mode="vector")[0].vector_score == pytest.approx(1)
+    finally:
+        restored.close()
+
+
+def test_html_body_indexes_long_reports_and_enforces_input_limit(tmp_path: Path):
+    report = tmp_path / "long.html"
+    source = (
+        "<style>/*" + " ' " * 38_000 + "*/</style>"
+        "<article><p>" + "計測レポート " * 10_000 + "</p>"
+        "<h2>末尾の確認項目</h2></article>"
+    )
+    report.write_text(source, encoding="utf-8")
+    assert report.stat().st_size > 100 * 1024
+    (tmp_path / "large.txt").write_text("otherformatmarker" + " " * (100 * 1024))
+    # Only body mode admits the long HTML. Keep an unrelated HTML document too.
+    (tmp_path / "other.html").write_text("<p>otherhtmlmarker</p>", encoding="utf-8")
+    index = SearchIndex(tmp_path)
+    try:
+        result = index.reindex()
+        assert result["changed_files"] == 2
+        assert result["chunks"] > 2
+        tail = index.search("末尾の確認項目", mode="keyword")[0]
+        assert tail.chunk_index > 0
+        assert "末尾の確認項目" in tail.content
+        assert not index.search("otherformatmarker", mode="keyword")
+
+        with report.open("a", encoding="utf-8") as stream:
+            stream.write(" " * (HTML_BODY_MAX_BYTES - report.stat().st_size))
+        assert report.stat().st_size == HTML_BODY_MAX_BYTES
+        assert index.reindex()["changed_files"] == 1
+        assert index.search("末尾の確認項目", mode="keyword")
+        with report.open("a", encoding="utf-8") as stream:
+            stream.write(" ")
+        assert index.reindex()["removed_files"] == 1
+        assert not index.search("末尾の確認項目", mode="keyword")
+
+        report.write_text(source, encoding="utf-8")
+        index.html_index_mode = "source"
+        assert index.reindex()["changed_files"] == 1
+        assert not index.search("末尾の確認項目", mode="keyword")
+        assert (
+            index.search("otherhtmlmarker", mode="keyword")[0].content
+            == "<p>otherhtmlmarker</p>"
+        )
+    finally:
+        index.close()
+
+
+def test_malformed_html_does_not_stop_other_files_from_being_indexed(tmp_path: Path):
+    (tmp_path / "broken.html").write_text("<![unknown]><p>unfinished")
+    (tmp_path / "ok.html").write_text("<p>validhtmlmarker</p>")
+    index = SearchIndex(tmp_path)
+    try:
+        index.reindex()
+        assert index.search("validhtmlmarker", mode="keyword")
+    finally:
+        index.close()
 
 
 def test_keyword_search_returns_a_matching_file(tmp_path: Path):

@@ -45,6 +45,7 @@ The API can retrieve one entry with `GET /facts/{id}`, including inactive FACTs 
 Open Settings (`設定`) to change these per-workspace values:
 
 - search mode, result count, and minimum score
+- HTML indexing mode (body or source)
 - automatic reindexing and its interval
 - per-directory search weights
 - optional time decay
@@ -52,6 +53,23 @@ Open Settings (`設定`) to change these per-workspace values:
 
 The index and settings are stored under `.xangi-search/` in the workspace. By default, changed
 files are reindexed at startup and every 30 minutes.
+
+### HTML indexing mode
+
+By default, `body` mode indexes the text of titles, headings, paragraphs, tables, and code
+examples in `.html` files. It decodes character references and preserves paragraph boundaries and
+preformatted code whitespace. It omits tags, attributes, comments, navigation, embedded CSS,
+and JavaScript.
+Body mode accepts up to 2 MiB of UTF-8 input per file.
+
+To index raw HTML as before, choose Source (`ソース`) under HTML indexing mode (`HTMLの索引対象`)
+or set `"html_index_mode": "source"` via `PUT /settings` or in `.xangi-search/settings.json`.
+Source mode and other formats retain the 100 KiB input limit. Existing workspaces without this
+setting also default to `body`. The next reindex applies a mode change to unchanged HTML files.
+For a running server, save through the settings dialog or API and click Update Now (`今すぐ更新`).
+Direct edits to the settings file are read at server startup or when running `xangi-search index`.
+In body mode, HTML results come from the full-text index. Supplemental grep can also search
+the original HTML in source mode. File previews read the original file in both modes.
 
 ## Use from an AI agent
 
