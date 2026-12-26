@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 from xangi_search.index import (
-    HTML_BODY_MAX_BYTES,
     SearchIndex,
     chunk_text,
     is_excluded_directory,
@@ -155,6 +154,10 @@ def test_html_body_extracts_text_and_replaces_legacy_source_index(tmp_path: Path
 
 
 def test_html_body_indexes_long_reports_and_enforces_input_limit(tmp_path: Path):
+    body_limit = 2049 * 1024
+    SettingsStore(default_settings_path(tmp_path)).update(
+        {"source_max_kib": 100, "html_body_max_kib": 2049}
+    )
     report = tmp_path / "long.html"
     source = (
         "<style>/*" + " ' " * 38_000 + "*/</style>"
@@ -177,8 +180,8 @@ def test_html_body_indexes_long_reports_and_enforces_input_limit(tmp_path: Path)
         assert not index.search("otherformatmarker", mode="keyword")
 
         with report.open("a", encoding="utf-8") as stream:
-            stream.write(" " * (HTML_BODY_MAX_BYTES - report.stat().st_size))
-        assert report.stat().st_size == HTML_BODY_MAX_BYTES
+            stream.write(" " * (body_limit - report.stat().st_size))
+        assert report.stat().st_size == body_limit
         assert index.reindex()["changed_files"] == 1
         assert index.search("末尾の確認項目", mode="keyword")
         with report.open("a", encoding="utf-8") as stream:

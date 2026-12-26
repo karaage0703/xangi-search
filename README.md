@@ -5,6 +5,10 @@
 [xangi](https://github.com/karaage0703/xangi)のワークスペースを、ローカルで検索するextensionです。
 ファイルの全文検索と意味検索を組み合わせ、過去のメモや記録をすばやく見つけます。
 
+<p>
+  <img src="docs/images/xangi-search-cover.png" width="640" alt="xangi-searchのカバー画像。青い虫眼鏡と検索結果のイラスト">
+</p>
+
 ## 主な機能
 
 - ワークスペース内の関連ファイルを検索

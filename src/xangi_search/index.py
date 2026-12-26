@@ -21,6 +21,7 @@ import numpy as np
 
 from .html_text import extract_html_text
 from .settings import (
+    SearchSettings,
     SettingsStore,
     default_settings_path,
     path_is_excluded,
@@ -116,8 +117,6 @@ DEFAULT_EXCLUDE_NAMES = {
     "thumbs.db",
     "yarn.lock",
 }
-SOURCE_MAX_BYTES = 100 * 1024
-HTML_BODY_MAX_BYTES = 2 * 1024 * 1024
 # Keep body digests distinct from legacy and current source digests. Bump this
 # prefix if extraction changes and existing HTML needs to be indexed again.
 HTML_BODY_DIGEST_PREFIX = b"\xffhtml-body-v1\0"
@@ -229,6 +228,19 @@ class SentenceTransformerEmbedder:
         return np.asarray(values, dtype=np.float32)
 
 
+def uses_html_body(path: Path, mode: str) -> bool:
+    return mode == "body" and path.suffix.lower() == ".html"
+
+
+def read_source(path: Path, max_bytes: int) -> str | None:
+    # The file may have grown since the initial size check.
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return None
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 class SearchIndex:
     def __init__(
         self,
@@ -246,7 +258,7 @@ class SearchIndex:
         settings = SettingsStore(default_settings_path(self.workspace))
         initial_settings = settings.get()
         self.exclude_paths = tuple(initial_settings.exclude_paths)
-        self.html_index_mode = initial_settings.html_index_mode
+        self.configure_index_input(initial_settings)
         self.db_path = db_path or default_db_path(self.workspace)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.embedder = embedder
@@ -459,8 +471,10 @@ class SearchIndex:
                 (signature,),
             )
 
-    def _uses_html_body(self, path: Path) -> bool:
-        return self.html_index_mode == "body" and path.suffix.lower() == ".html"
+    def configure_index_input(self, settings: SearchSettings) -> None:
+        self.html_index_mode = settings.html_index_mode
+        self.source_max_kib = settings.source_max_kib
+        self.html_body_max_kib = settings.html_body_max_kib
 
     def _iter_files(self) -> Iterable[Path]:
         excluded = self.exclude_paths
@@ -508,9 +522,9 @@ class SearchIndex:
                 ):
                     continue
                 max_bytes = (
-                    HTML_BODY_MAX_BYTES
-                    if self._uses_html_body(path)
-                    else SOURCE_MAX_BYTES
+                    self.html_body_max_kib * 1024
+                    if uses_html_body(path, self.html_index_mode)
+                    else self.source_max_kib * 1024
                 )
                 if path.stat().st_size > max_bytes:
                     continue
@@ -530,13 +544,14 @@ class SearchIndex:
         for path in self._iter_files():
             relative = path.relative_to(self.workspace).as_posix()
             current_paths.add(relative)
-            html_body = self._uses_html_body(path)
+            html_body = uses_html_body(path, self.html_index_mode)
             try:
                 if html_body:
+                    max_bytes = self.html_body_max_kib * 1024
                     with path.open("rb") as stream:
-                        raw = stream.read(HTML_BODY_MAX_BYTES + 1)
+                        raw = stream.read(max_bytes + 1)
                     # The file may have grown since the size check in _iter_files.
-                    if len(raw) > HTML_BODY_MAX_BYTES:
+                    if len(raw) > max_bytes:
                         current_paths.discard(relative)
                         continue
                     content = (
@@ -546,7 +561,10 @@ class SearchIndex:
                     )
                     digest = hashlib.sha256(HTML_BODY_DIGEST_PREFIX + raw).hexdigest()
                 else:
-                    content = path.read_text(encoding="utf-8")
+                    content = read_source(path, self.source_max_kib * 1024)
+                    if content is None:
+                        current_paths.discard(relative)
+                        continue
                     digest = hashlib.sha256(content.encode()).hexdigest()
             except (OSError, UnicodeDecodeError):
                 continue

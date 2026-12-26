@@ -355,6 +355,14 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
           <select name="html_index_mode"><option value="body">本文</option><option value="source">ソース</option></select>
           <small>保存した設定は次回の索引更新で反映されます。</small>
         </label>
+        <label class="field"><span>ソースの最大サイズ（KiB）</span>
+          <input name="source_max_kib" type="number" min="1" max="2048" step="1" required />
+          <small>既定は1024 KiB（1〜2048）。HTMLのソースモードにも適用します。</small>
+        </label>
+        <label class="field"><span>HTML本文モードの最大サイズ（KiB）</span>
+          <input name="html_body_max_kib" type="number" min="1" max="8192" step="1" required />
+          <small>既定は2048 KiB（1〜8192）。本文抽出前のファイルサイズです。保存後に「今すぐ更新」で再索引できます。</small>
+        </label>
         <fieldset class="weight-fieldset">
           <legend>ディレクトリごとの重み</legend>
           <p class="weight-help">ワークスペースからの相対パスと倍率です。長く一致するパスを優先します。</p>
@@ -535,6 +543,8 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
         const form = $('settingsForm');
         form.elements.mode.value = settings.mode;
         form.elements.html_index_mode.value = settings.html_index_mode;
+        form.elements.source_max_kib.value = settings.source_max_kib;
+        form.elements.html_body_max_kib.value = settings.html_body_max_kib;
         form.elements.limit.value = settings.limit;
         form.elements.min_score.value = settings.min_score;
         form.elements.auto_reindex.checked = settings.auto_reindex;
@@ -709,6 +719,8 @@ body { font-family: var(--xangi-font-family); font-size: var(--xangi-font-ui); }
               min_score: Number(form.elements.min_score.value), auto_reindex: form.elements.auto_reindex.checked,
               reindex_interval_seconds: Number(form.elements.interval_minutes.value) * 60,
               html_index_mode: form.elements.html_index_mode.value,
+              source_max_kib: Number(form.elements.source_max_kib.value),
+              html_body_max_kib: Number(form.elements.html_body_max_kib.value),
               path_weights: collectPathWeights(),
               exclude_paths: form.elements.exclude_paths.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
               default_path_weight: Number(form.elements.default_path_weight.value),

@@ -20,6 +20,8 @@ from .index import (
     DEFAULT_EXCLUDE_ROOT_DIRECTORY_PATTERNS,
     SearchIndex,
     is_excluded_directory,
+    read_source,
+    uses_html_body,
 )
 from .settings import (
     SettingsStore,
@@ -63,7 +65,7 @@ class SearchServer(ThreadingHTTPServer):
         )
         if index is not None:
             index.configure_exclude_paths(self.settings.get().exclude_paths)
-            index.html_index_mode = self.settings.get().html_index_mode
+            index.configure_index_input(self.settings.get())
             index.configure_facts_snapshot(
                 self.settings.get().facts_snapshot_path,
                 import_if_empty=True,
@@ -145,7 +147,7 @@ class SearchServer(ThreadingHTTPServer):
                     return
                 created = factory(self.set_initialization_phase)
                 created.configure_exclude_paths(self.settings.get().exclude_paths)
-                created.html_index_mode = self.settings.get().html_index_mode
+                created.configure_index_input(self.settings.get())
                 created.configure_facts_snapshot(
                     self.settings.get().facts_snapshot_path,
                     import_if_empty=True,
@@ -680,9 +682,18 @@ class SearchHandler(BaseHTTPRequestHandler):
             try:
                 target = (self.server.workspace / requested).resolve()
                 target.relative_to(self.server.workspace)
-                if not target.is_file() or target.stat().st_size > 100 * 1024:
+                settings = self.server.settings.get()
+                max_bytes = (
+                    settings.html_body_max_kib
+                    if uses_html_body(target, settings.html_index_mode)
+                    else settings.source_max_kib
+                ) * 1024
+                if not target.is_file() or target.stat().st_size > max_bytes:
                     raise ValueError
-                body = target.read_text(encoding="utf-8").encode()
+                content = read_source(target, max_bytes)
+                if content is None:
+                    raise ValueError
+                body = content.encode()
             except (OSError, UnicodeDecodeError, ValueError):
                 self._json(404, {"error": "file not found"})
                 return
@@ -734,7 +745,13 @@ class SearchHandler(BaseHTTPRequestHandler):
                 index.validate_facts_snapshot_location(candidate)
             # Validate and export before persisting settings. Serialize this
             # with FACT writes so no mutation observes a tentative target.
-            with index._write_lock:
+            if not index._write_lock.acquire(blocking=False):
+                self._json(
+                    409,
+                    {"error": "再索引または書き込みの完了後に再試行してください。"},
+                )
+                return
+            try:
                 previous_path = index.facts_snapshot_path
                 try:
                     settings = self.server.settings.update(
@@ -747,8 +764,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                     index._facts_snapshot_path = previous_path
                     raise
                 index.configure_exclude_paths(settings.exclude_paths)
-                index.html_index_mode = settings.html_index_mode
-            self.server.refresh_cached_stats()
+                index.configure_index_input(settings)
+            finally:
+                index._write_lock.release()
         except ValueError as error:
             self._json(400, {"error": str(error)})
             return

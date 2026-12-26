@@ -81,6 +81,10 @@ previous chunk and no redundant chunk is created. Directory exclusions for depen
 artifacts, and runtime state are declared once as glob patterns and shared by incremental indexing
 and grep fallbacks. Root-only patterns remain separate instead of being hard-coded per search path.
 
+File discovery, bounded reads and `/file` previews use the same limit on original file size.
+Body mode uses `html_body_max_kib` (default 2048 KiB) for `.html` before extraction.
+HTML source mode and other formats use `source_max_kib` (default 1024 KiB).
+
 HTML body mode extracts text with the standard-library parser before applying the existing
 fixed-width chunker. The body digest includes the extraction version and differs from the source
 digest. The next incremental reindex migrates legacy HTML entries to body mode and rebuilds HTML

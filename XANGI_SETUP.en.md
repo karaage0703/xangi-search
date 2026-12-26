@@ -16,6 +16,10 @@ This repository is a local xangi extension. Run setup from the repository root.
 
 The search index, optional embeddings, and search/automatic-index settings are extension-owned state under the workspace's `.xangi-search/`. The parent xangi keeps the child port and bearer token only at runtime. Multiple instances with different workspaces are isolated; do not configure multiple instances to update the same workspace concurrently. Do not delete an existing index during setup. Incremental indexing runs at startup and every 30 minutes by default; do not add a duplicate xangi schedule or OS cron job. If a command fails, report the exact command and error before changing configuration.
 
+## Change the maximum file size for indexing
+
+In Web Settings (設定), set whole KiB values for the original files. Source size (ソースの最大サイズ, `source_max_kib`) covers HTML source mode and other formats (1–2048, default 1024). HTML body mode (HTML本文モードの最大サイズ, `html_body_max_kib`) limits the file before text extraction (1–8192, default 2048). Defaults apply only to missing keys. Saved values such as 100 are preserved. Save, reopen Settings and click Reindex now (今すぐ更新).
+
 ## Optional: pre-search before the LLM runs (Preflight)
 
 Preflight is optional, not a recommended or required setup step. Skip configuration in this section unless requested. Do not silently disable an existing hook during updates. It adds search latency and context on every turn, so let users choose it for their needs.
