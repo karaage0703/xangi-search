@@ -5,6 +5,10 @@
 A local extension that searches a [xangi](https://github.com/karaage0703/xangi) workspace.
 It combines full-text and semantic search to quickly find past notes and records.
 
+<p>
+  <img src="docs/images/xangi-search-cover.png" width="640" alt="xangi-search cover with a blue magnifying glass and an illustration of search results">
+</p>
+
 ## Features
 
 - Search related files in a workspace

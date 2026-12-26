@@ -3,6 +3,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -71,6 +72,7 @@ def test_http_contract(tmp_path: Path):
         assert 'id="factsTab"' in page
         assert 'name="facts_snapshot_path"' in page
         assert 'name="html_index_mode"' in page
+        assert 'name="html_body_max_kib"' in page
         assert "'/facts'" in page
         assert 'id="xangiHomeLink"' in page
         assert "[hidden] { display: none !important; }" in page
@@ -266,6 +268,139 @@ def test_settings_are_persisted_and_become_search_defaults(tmp_path: Path):
         server.shutdown()
         server.server_close()
         index.close()
+
+
+def test_settings_put_does_not_scan_stats(tmp_path: Path):
+    index = SearchIndex(tmp_path)
+    server = SearchServer(("127.0.0.1", 0), index)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/settings"
+    try:
+        with patch.object(index, "stats") as stats:
+            assert request(url, "PUT", {"source_max_kib": 512})[0] == 200
+            stats.assert_not_called()
+    finally:
+        server.shutdown()
+        server.server_close()
+        index.close()
+
+
+def test_settings_put_rejects_busy_writer_then_saves(tmp_path: Path):
+    config = tmp_path / ".xangi-search" / "settings.json"
+    config.parent.mkdir()
+    config.write_text('{"source_max_kib": 100}')
+    index = SearchIndex(tmp_path)
+    server = SearchServer(("127.0.0.1", 0), index)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/settings"
+    try:
+        saved = config.read_bytes()
+        with index._write_lock:
+            status, error = request(url, "PUT", {"source_max_kib": 512})
+            assert status == 409
+            assert "再索引" in error["error"] and "再試行" in error["error"]
+        assert config.read_bytes() == saved
+        assert request(url)[1]["source_max_kib"] == index.source_max_kib == 100
+        assert request(url, "PUT", {"source_max_kib": 512})[0] == 200
+        assert (
+            json.loads(config.read_text())["source_max_kib"]
+            == index.source_max_kib
+            == 512
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        index.close()
+
+
+def test_source_size_settings_apply_on_manual_reindex(tmp_path: Path):
+    config = tmp_path / ".xangi-search" / "settings.json"
+    config.parent.mkdir()
+    config.write_text('{"auto_reindex": false}')
+    text = "sizemarker".ljust(1024 * 1024)
+    (tmp_path / "exact.txt").write_text(text)
+    (tmp_path / "over.txt").write_text(text + "x")
+    (tmp_path / "report.html").write_text("<p>bodymarker</p>" + " " * len(text))
+    index = SearchIndex(tmp_path)
+    index.reindex()
+    server = SearchServer(("127.0.0.1", 0), index)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        defaults = request(f"{base}/settings")[1]
+        assert defaults["source_max_kib"] == 1024
+        assert defaults["html_body_max_kib"] == 2048
+        assert index.search("sizemarker", mode="keyword")
+        for limit in (1, 1024):
+            status, settings = request(
+                f"{base}/settings", "PUT", {"source_max_kib": limit}
+            )
+            assert status == 200
+            assert settings["source_max_kib"] == limit
+            assert settings["auto_reindex"] is False
+            assert request(f"{base}/reindex", "POST")[0] == 202
+            server.wait_for_workers()
+            assert server.last_reindex_error is None
+            status, payload = request(f"{base}/search?mode=keyword&q=sizemarker")
+            assert status == 200
+            assert {hit["file_path"] for hit in payload["results"]} == (
+                {"exact.txt"} if limit == 1024 else set()
+            )
+            assert request(f"{base}/file?path=exact.txt")[0] == (
+                200 if limit == 1024 else 404
+            )
+            assert index.search("bodymarker", mode="keyword")
+        for mode, limit, included in (
+            ("body", 1, False),
+            ("body", 8192, True),
+            ("source", 8192, False),
+            ("body", 1025, True),
+        ):
+            status, settings = request(
+                f"{base}/settings",
+                "PUT",
+                {"html_index_mode": mode, "html_body_max_kib": limit},
+            )
+            assert status == 200
+            assert settings["html_body_max_kib"] == limit
+            assert settings["source_max_kib"] == 1024
+            assert request(f"{base}/reindex", "POST")[0] == 202
+            server.wait_for_workers()
+            assert server.last_reindex_error is None
+            assert bool(index.search("bodymarker", mode="keyword")) is included
+            assert request(f"{base}/file?path=report.html")[0] == (
+                200 if included else 404
+            )
+        saved = config.read_bytes()
+        for invalid in (0, 8193, True, 1.5, "2048", None):
+            status, error = request(
+                f"{base}/settings", "PUT", {"html_body_max_kib": invalid}
+            )
+            assert status == 400
+            assert "html_body_max_kib" in error["error"]
+            assert config.read_bytes() == saved
+        for invalid in (0, -1, 2049, True, 1.5, "1024", None):
+            status, error = request(
+                f"{base}/settings", "PUT", {"source_max_kib": invalid}
+            )
+            assert status == 400
+            assert "source_max_kib" in error["error"]
+            assert config.read_bytes() == saved
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.wait_for_workers()
+        index.close()
+
+    reopened = SearchIndex(tmp_path)
+    try:
+        assert reopened.source_max_kib == 1024
+        assert reopened.html_body_max_kib == 1025
+        assert reopened.reindex()["removed_files"] == 0
+        assert reopened.search("sizemarker", mode="keyword")
+    finally:
+        reopened.close()
 
 
 def test_html_index_mode_settings_apply_on_manual_reindex(tmp_path: Path):

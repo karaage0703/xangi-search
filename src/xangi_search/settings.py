@@ -9,6 +9,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+DEFAULT_SOURCE_MAX_KIB = 1024
+DEFAULT_HTML_BODY_MAX_KIB = 2048
+
 
 @dataclass(frozen=True)
 class SearchSettings:
@@ -23,6 +26,8 @@ class SearchSettings:
     facts_snapshot_path: str = ".xangi-search/facts.md"
     exclude_paths: list[str] = field(default_factory=list)
     html_index_mode: str = "body"
+    source_max_kib: int = DEFAULT_SOURCE_MAX_KIB
+    html_body_max_kib: int = DEFAULT_HTML_BODY_MAX_KIB
 
 
 class SettingsLoadError(ValueError):
@@ -141,6 +146,20 @@ def validate_settings(
         "source",
     }:
         raise ValueError("html_index_mode must be body or source")
+    source_max_kib = payload.get("source_max_kib", DEFAULT_SOURCE_MAX_KIB)
+    if (
+        isinstance(source_max_kib, bool)
+        or not isinstance(source_max_kib, int)
+        or not 1 <= source_max_kib <= 2048
+    ):
+        raise ValueError("source_max_kib must be an integer between 1 and 2048")
+    html_body_max_kib = payload.get("html_body_max_kib", DEFAULT_HTML_BODY_MAX_KIB)
+    if (
+        isinstance(html_body_max_kib, bool)
+        or not isinstance(html_body_max_kib, int)
+        or not 1 <= html_body_max_kib <= 8192
+    ):
+        raise ValueError("html_body_max_kib must be an integer between 1 and 8192")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 30:
         raise ValueError("limit must be an integer between 1 and 30")
     if isinstance(min_score, bool) or not isinstance(min_score, (int, float)):
@@ -169,6 +188,8 @@ def validate_settings(
         facts_snapshot_path=facts_snapshot_path,
         exclude_paths=validate_exclude_paths(payload.get("exclude_paths", [])),
         html_index_mode=html_index_mode,
+        source_max_kib=source_max_kib,
+        html_body_max_kib=html_body_max_kib,
     )
 
 
